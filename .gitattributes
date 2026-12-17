@@ -1,0 +1,7 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.patch -text
+model/LICENSE -text
+quantization/LICENSE.recipe -text
+quantization/recipe.yaml -text
+model/SHA256SUMS text eol=lf

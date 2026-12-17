@@ -1,0 +1,6 @@
+WORKER=user@192.0.2.2
+# FABRIC_PEER=192.0.2.2
+# MODEL_DIR=$HOME/models/hf/DeepSeek-V4.1-Flash-1214-EXL3-3.02bpw
+# WORKER_MODEL_DIR=/srv/models/DeepSeek-V4.1-Flash-1214-EXL3-3.02bpw
+# PORT=18888
+# API_KEY=1

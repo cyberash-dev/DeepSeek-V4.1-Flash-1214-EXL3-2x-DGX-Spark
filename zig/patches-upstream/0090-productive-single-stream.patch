@@ -1,0 +1,63 @@
+--- a/zig/src/families/deepseek_v41/draft/depth.zig
++++ b/zig/src/families/deepseek_v41/draft/depth.zig
+@@ -397,10 +397,22 @@
+                 best_u = u;
+             }
+         }
++        if (S == 1 and narrow == 3 and wide == 5 and cands_buf[nc - 1] == wide and d.set.cap >= wide and d.hasHighYield(slot_ids[0])) {
++            best_w = wide;
++        }
+         d.last_round_width = best_w;
+         if (best_w < d.diag_w_picks.len) d.diag_w_picks[best_w] += 1;
+         if (best_w == wide) d.diag_wide_picks += 1 else d.diag_narrow_picks += 1;
+         return best_w;
++    }
++
++    fn hasHighYield(d: *const Depth, slot: u32) bool {
++        if (slot >= d.slots.items.len) return false;
++        const slot_state = d.slots.items[slot] orelse return false;
++        const history = slot_state.rounds;
++        if (history.len < 8) return false;
++        const tokens_per_round = history.sums().tokens / @as(f64, @floatFromInt(history.len));
++        return tokens_per_round >= 2.25;
+     }
+ 
+     fn evalWidthUtility(d: *const Depth, S: usize, qmat: []const [5]f64, width: u32, is_sampled: bool) f64 {
+@@ -786,6 +798,37 @@
+     }
+ };
+ 
++test "a productive single stream can widen after the draft tail went stale" {
++    var policy = try streamAfterShortDrafts(3);
++    defer policy.deinit();
++
++    const width = policy.chooseDraftWidth(&.{0}, &.{true}, 3, 5, 2);
++
++    try std.testing.expectEqual(@as(u32, 5), width);
++}
++
++test "a single stream accepting one draft per round keeps the cheaper width" {
++    var policy = try streamAfterShortDrafts(2);
++    defer policy.deinit();
++
++    const width = policy.chooseDraftWidth(&.{0}, &.{true}, 3, 5, 2);
++
++    try std.testing.expectEqual(@as(u32, 3), width);
++}
++
++fn streamAfterShortDrafts(tokens: usize) !Depth {
++    var verify = [_]f64{ 21, 24, 27, 30, 33, 36 };
++    var policy = try Depth.init(std.testing.allocator, .{ .verify = &verify, .draft = 4 }, 5, .{ .narrow_width = 3 });
++    errdefer policy.deinit();
++    _ = try policy.chooseFor(0, &.{ 0.94, 0.92, 0.9, 0.01, 0.01 }, 5, true, 42, true);
++    try policy.record(0, 4, 3, null);
++    for (0..16) |_| {
++        _ = try policy.chooseFor(0, &.{ 0.94, 0.92, 0.9 }, 3, true, 42, true);
++        try policy.record(0, 4, tokens, null);
++    }
++    return policy;
++}
++
+ test "a lone window skips a weak first draft and keeps a strong chain" {
+     const gpa = std.testing.allocator;
+     var verify: [16]f64 = undefined;

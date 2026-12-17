@@ -1,0 +1,73 @@
+--- a/zig/src/core/lanes/engine.zig
++++ b/zig/src/core/lanes/engine.zig
+@@ -43,6 +43,7 @@
+     log: ?*ev.Log = null,
+     trim: ?trim.Trim = null, // a family's row policy in place of the built-in allocation (lanes/trim.zig)
+     rule: depth.Rule,
++    before_round: ?*const fn (*Engine, []const *Stream) void = null,
+     live: std.ArrayList(*Stream) = .empty, // admitted streams in admission order (Python `_live`)
+     drafted: u64 = 0,
+     accepted: u64 = 0,
+@@ -151,6 +152,7 @@
+             }
+             live.shrinkRetainingCapacity(kept);
+         }
++        if (e.before_round) |prepare| prepare(e, live.items);
+         e.alone = live.items.len == 1;
+         if (!e.alone) for (live.items) |s| {
+             s.shared_round = true;
+--- a/zig/src/core/lanes/windows.zig
++++ b/zig/src/core/lanes/windows.zig
+@@ -252,9 +252,9 @@
+     return .{ .state = &s.depth, .draft_room = s.draftRoom(), .finished = s.finished, .forced = s.force.items.len > 0, .granted = s.granted, .grant_short = s.grant_short, .gain = s.grant_gain, .stream = s, .sampled = s.sampling != null, .ctx_bucket = ctx.of(pos), .ctx_pos = pos };
+ }
+ 
+-/// cfg.plain_streams: a shared round this wide drafts none, its copies included (each window its pending row).
++/// rule.plain_streams: a shared round this wide drafts none, its copies included (each window its pending row).
+ fn plainCopies(e: *const Engine, plans: []Plan) void {
+-    if (e.cfg.plain_streams == 0 or plans.len < e.cfg.plain_streams) return;
++    if (e.rule.plain_streams == 0 or plans.len < e.rule.plain_streams) return;
+     for (plans) |*p| if (p.kind == .copy) {
+         p.* = .{ .stream = p.stream, .position = p.position, .kind = .none };
+     };
+--- a/zig/src/core/lanes/shared_reprobe.zig
++++ b/zig/src/core/lanes/shared_reprobe.zig
+@@ -62,7 +62,7 @@
+ /// After a shared round's budgets: count each eligible head stream's run, ask one re-probe, refuse a lost stream.
+ pub fn apply(e: *Engine, plans: []const win.Plan, heads: []const usize, budgets: []i64) !void {
+     const k = e.rule.k;
+-    if (plans.len < 2 or !e.cfg.shared_heads or (e.cfg.plain_streams > 0 and plans.len >= e.cfg.plain_streams)) return;
++    if (plans.len < 2 or !e.cfg.shared_heads or (e.rule.plain_streams > 0 and plans.len >= e.rule.plain_streams)) return;
+     // granted depths price their own zero-grant probe (depth.zig grantDepth, hold_price.zig payHolds)
+     if (e.cfg.granted_depth) return;
+     // a family's own row trim policy bypasses win.allocate's shared_reprobe.keep() (windows.zig:289),
+--- a/zig/src/families/deepseek_v41/serve_engine.zig
++++ b/zig/src/families/deepseek_v41/serve_engine.zig
+@@ -162,6 +162,7 @@
+         s.clock = .{ .io = io };
+         s.core = lanes.Engine.init(gpa, &s.cfg, s.x.backend(), s.clock.clock());
+         s.x.attach(&s.core);
++        if (s.cfg.plain_streams > 0) s.core.before_round = selectDraftLimit;
+         const window: u32 = @intCast(@min(context orelse m.f.opts.limit, m.f.opts.limit));
+         s.host = api.LaneHost.init(gpa, io, &s.core, hostInfo(.{ .benchmark_ranks = m.session.nccl.size, .benchmark_group = m.benchmark_group, .draft_kv = if (m.pass != null) .{ .bytes = @as(u64, @intCast(@import("dspark_emit.zig").ringRows(m.f.cfg))) * m.f.cfg.mtp_layers * (576 + 8), .dtype = .fp8_bf16 } else null, .lanes = m.slots, .context_window = window, .prefill_step = m.gt.prefill_rows, .structures = m.grammar != null, .sessions = m.sessions != null }));
+         s.host.info_.draft_sources = draftSources(m.pass != null, s.cfg.max_copy > 0);
+@@ -332,6 +333,19 @@
+         return if (id == 0) 1 else id;
+     }
+ 
++    fn selectDraftLimit(core: *lanes.Engine, streams: []const *lanes.Stream) void {
++        const server: *Served = @alignCast(@fieldParentPtr("core", core));
++        const limit: u32 = for (streams) |stream| {
++            if (stream.sampling) |sampling| {
++                if (sampling.temperature > 0) break 0;
++            }
++        } else core.cfg.plain_streams;
++
++        core.rule.plain_streams = limit;
++        server.x.opts.depth.plain_streams = limit;
++        server.x.policy.depth.set.plain_streams = limit;
++    }
++
+     fn syncStream(ctx: *anyopaque) anyerror!void {
+         const m: *model.Model = @ptrCast(@alignCast(ctx));
+         try m.stream.synchronize();

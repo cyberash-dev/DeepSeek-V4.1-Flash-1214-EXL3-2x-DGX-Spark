@@ -1,0 +1,36 @@
+--- a/zig/src/families/deepseek_v41/serve_engine.zig
++++ b/zig/src/families/deepseek_v41/serve_engine.zig
+@@ -333,14 +333,27 @@
+         return if (id == 0) 1 else id;
+     }
+ 
++    fn isSharedGreedyBatch(streams: []const *lanes.Stream) bool {
++        var longest: []const u32 = &.{};
++        for (streams) |stream| {
++            if (stream.sampling) |sampling| {
++                if (sampling.temperature > 0) return false;
++            }
++            const prompt = stream.prompt();
++            if (prompt.len > longest.len) longest = prompt;
++        }
++        if (longest.len == 0) return false;
++        const prefix = longest[0 .. longest.len / 2 + 1];
++        for (streams) |stream| {
++            if (!std.mem.startsWith(u32, stream.prompt(), prefix)) return false;
++        }
++        return true;
++    }
++
+     fn selectDraftLimit(core: *lanes.Engine, streams: []const *lanes.Stream) void {
+         const server: *Served = @alignCast(@fieldParentPtr("core", core));
+-        const limit: u32 = for (streams) |stream| {
+-            if (stream.sampling) |sampling| {
+-                if (sampling.temperature > 0) break 0;
+-            }
+-        } else core.cfg.plain_streams;
+-
++        const threshold = core.cfg.plain_streams;
++        const limit = if (streams.len >= threshold and isSharedGreedyBatch(streams)) threshold else 0;
+         core.rule.plain_streams = limit;
+         server.x.opts.depth.plain_streams = limit;
+         server.x.policy.depth.set.plain_streams = limit;
